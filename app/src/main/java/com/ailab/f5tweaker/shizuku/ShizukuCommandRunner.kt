@@ -21,11 +21,16 @@ class ShizukuCommandRunner : CommandRunner {
             return@withContext Result.failure(Exception("Shizuku permission not granted"))
         }
 
+        var process: ShizukuRemoteProcess? = null
+        var reader: BufferedReader? = null
+        var errorReader: BufferedReader? = null
         try {
-            val process: ShizukuRemoteProcess = Shizuku.newProcess(arrayOf("sh", "-c", command), null, null)
-            val reader = BufferedReader(InputStreamReader(process.inputStream))
-            val errorReader = BufferedReader(InputStreamReader(process.errorStream))
-            
+            @Suppress("DEPRECATION")
+            val proc = Shizuku.newProcess(arrayOf("sh", "-c", command), null, null)
+            process = proc
+            reader = BufferedReader(InputStreamReader(proc.inputStream))
+            errorReader = BufferedReader(InputStreamReader(proc.errorStream))
+
             val output = StringBuilder()
             var line: String?
             while (reader.readLine().also { line = it } != null) {
@@ -37,15 +42,37 @@ class ShizukuCommandRunner : CommandRunner {
                 errorOutput.append(line).append("\n")
             }
 
-            process.waitFor()
+            val exitCode = proc.waitFor()
+            val stdoutText = output.toString().trim()
+            val stderrText = errorOutput.toString().trim()
 
-            if (process.exitValue() == 0) {
-                Result.success(output.toString().trim())
+            if (exitCode == 0) {
+                Result.success(stdoutText)
             } else {
-                Result.failure(Exception("Command failed with exit code ${process.exitValue()}: ${errorOutput.toString().trim()}"))
+                val rawDetail = stderrText.ifEmpty { stdoutText }
+                val conciseDetail = summarizeErrorDetail(rawDetail)
+                val message = if (conciseDetail.isNotEmpty()) {
+                    "Command failed (exit $exitCode): $conciseDetail"
+                } else {
+                    "Command failed with exit code $exitCode"
+                }
+                Result.failure(Exception(message))
             }
         } catch (e: Exception) {
             Result.failure(e)
+        } finally {
+            runCatching { reader?.close() }
+            runCatching { errorReader?.close() }
+            runCatching { process?.destroy() }
         }
+    }
+
+    private fun summarizeErrorDetail(raw: String): String {
+        if (raw.isEmpty()) return ""
+        val lines = raw.lineSequence()
+            .map { it.trim() }
+            .filter { it.isNotEmpty() && !it.startsWith("at ") && !it.startsWith("Caused by:") }
+            .toList()
+        return lines.take(2).joinToString(" — ")
     }
 }
